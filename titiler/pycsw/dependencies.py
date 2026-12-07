@@ -8,7 +8,11 @@ from fastapi import HTTPException, Query
 from starlette.requests import Request
 
 from titiler.core.dependencies import DefaultDependency
-from titiler.pycsw.client import DEFAULT_FILTER_LANG, PyCSWSTACClient
+from titiler.pycsw.client import (
+    DEFAULT_FILTER_LANG,
+    AsyncPyCSWSTACClient,
+    PyCSWSTACClient,
+)
 from titiler.pycsw.settings import PyCSWSettings
 
 pycsw_settings = PyCSWSettings()
@@ -98,13 +102,16 @@ def PyCSWQueryParams(
 
 @dataclass(init=False)
 class BackendParams(DefaultDependency):
-    """Inject the shared pycsw STAC client (hidden from the OpenAPI schema)."""
+    """Inject the shared pycsw STAC clients (hidden from the OpenAPI schema)."""
 
     client: PyCSWSTACClient = field(init=False)
+    # only set when the app runs with `TITILER_PYCSW_SEARCH_MODE=async`
+    async_client: Optional[AsyncPyCSWSTACClient] = field(init=False)
 
     def __init__(self, request: Request):
-        """Pull the shared client off app state."""
+        """Pull the shared clients off app state."""
         self.client = request.app.state.pycsw_client
+        self.async_client = getattr(request.app.state, "pycsw_async_client", None)
 
 
 @dataclass

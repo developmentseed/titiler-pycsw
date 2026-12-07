@@ -1,6 +1,6 @@
 """titiler.pycsw API settings."""
 
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -47,6 +47,12 @@ class PyCSWSettings(BaseSettings):
 
     # CRS to run a second item-search in, for items whose bbox is not lon/lat
     alt_search_crs: Optional[str] = None
+
+    # EXPERIMENTAL. `sync`: each request runs its catalogue search and its reads
+    # in one threadpool worker. `async`: the search is awaited on the event loop
+    # (httpx.AsyncClient, the alt-CRS search issued concurrently) and only the
+    # reads and rendering take a worker.
+    search_mode: Literal["sync", "async"] = "sync"
 
     model_config = SettingsConfigDict(
         env_prefix="TITILER_PYCSW_",

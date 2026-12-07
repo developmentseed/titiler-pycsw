@@ -13,7 +13,11 @@ from titiler.core.factory import AlgorithmFactory, TMSFactory
 from titiler.core.middleware import CacheControlMiddleware
 from titiler.mosaic.errors import MOSAIC_STATUS_CODES
 from titiler.pycsw import __version__ as titiler_pycsw_version
-from titiler.pycsw.client import PYCSW_STATUS_CODES, PyCSWSTACClient
+from titiler.pycsw.client import (
+    PYCSW_STATUS_CODES,
+    AsyncPyCSWSTACClient,
+    PyCSWSTACClient,
+)
 from titiler.pycsw.factory import MosaicTilerFactory
 from titiler.pycsw.settings import ApiSettings, PyCSWSettings
 
@@ -26,20 +30,32 @@ pycsw_settings = PyCSWSettings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Share one HTTP client and pycsw STAC client for the app lifetime."""
-    http_client = httpx.Client(
-        timeout=pycsw_settings.request_timeout,
-        headers={"User-Agent": f"titiler-pycsw/{titiler_pycsw_version}"},
-    )
+    headers = {"User-Agent": f"titiler-pycsw/{titiler_pycsw_version}"}
+    http_client = httpx.Client(timeout=pycsw_settings.request_timeout, headers=headers)
     app.state.http_client = http_client
     app.state.pycsw_client = PyCSWSTACClient(
         url=pycsw_settings.stac_api_url,
         client=http_client,
         max_pages=pycsw_settings.max_pages,
     )
+
+    async_http_client = None
+    if pycsw_settings.search_mode == "async":
+        async_http_client = httpx.AsyncClient(
+            timeout=pycsw_settings.request_timeout, headers=headers
+        )
+        app.state.pycsw_async_client = AsyncPyCSWSTACClient(
+            url=pycsw_settings.stac_api_url,
+            client=async_http_client,
+            max_pages=pycsw_settings.max_pages,
+        )
+
     try:
         yield
     finally:
         http_client.close()
+        if async_http_client is not None:
+            await async_http_client.aclose()
 
 
 app = FastAPI(

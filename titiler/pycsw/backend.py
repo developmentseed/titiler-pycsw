@@ -5,6 +5,7 @@ every request issues an item-search with the request geometry's bbox, then
 mosaics the returned assets. There is no persisted MosaicJSON.
 """
 
+import asyncio
 import math
 from typing import Any, Dict, List, Optional, Tuple, Type
 
@@ -35,13 +36,14 @@ from rio_tiler.types import BBox
 
 from titiler.pycsw.client import (
     BBOX_PRECISION,
+    AsyncPyCSWSTACClient,
     PyCSWSTACClient,
     PyCSWSTACServerError,
     unique_by_id,
 )
 from titiler.pycsw.reader import PyCSWSTACReader
 from titiler.pycsw.settings import CacheSettings, PyCSWSettings, RetrySettings
-from titiler.pycsw.utils import retry
+from titiler.pycsw.utils import async_cached, async_retry, retry
 
 cache_config = CacheSettings()
 retry_config = RetrySettings()
@@ -53,11 +55,27 @@ RETRYABLE_EXCEPTIONS = (httpx.TransportError, PyCSWSTACServerError)
 MISSING_ASSET_EXCEPTIONS = (InvalidAssetName, MissingAssets)
 
 
+def _search_cache_key(self, xmin, ymin, xmax, ymax, query=None, limit=None):
+    return hashkey(
+        self.client.url,
+        round(xmin, BBOX_PRECISION),
+        round(ymin, BBOX_PRECISION),
+        round(xmax, BBOX_PRECISION),
+        round(ymax, BBOX_PRECISION),
+        repr(query),
+        limit,
+        self.alt_search_crs,
+    )
+
+
 @attr.s
 class PyCSWBackend(BaseBackend):
     """pycsw STAC API Mosaic Backend."""
 
     client: PyCSWSTACClient = attr.ib()
+
+    # EXPERIMENTAL: when set, the `a*` search methods use it from the event loop
+    async_client: Optional[AsyncPyCSWSTACClient] = attr.ib(default=None)
 
     # not tied to a MosaicJSON, so any TMS works
     tms: TileMatrixSet = attr.ib(default=WEB_MERCATOR_TMS)
@@ -111,12 +129,40 @@ class PyCSWBackend(BaseBackend):
     def _quadkeys(self) -> List[str]:
         return []
 
+    def _tile_search_bounds(self, x: int, y: int, z: int) -> BBox:
+        """WGS84 bbox to search the catalogue with for a tile."""
+        return tuple(self.tms.bounds(Tile(x, y, z)))
+
+    @staticmethod
+    def _bbox_search_bounds(
+        xmin: float, ymin: float, xmax: float, ymax: float, coord_crs: CRS
+    ) -> BBox:
+        """WGS84 bbox to search the catalogue with for a bbox in `coord_crs`."""
+        if coord_crs != WGS84_CRS:
+            return transform_bounds(coord_crs, WGS84_CRS, xmin, ymin, xmax, ymax)
+        return (xmin, ymin, xmax, ymax)
+
+    @staticmethod
+    def _point_search_bounds(lng: float, lat: float, coord_crs: CRS) -> BBox:
+        """Degenerate WGS84 bbox to search the catalogue with for a point."""
+        if coord_crs != WGS84_CRS:
+            lng, lat, _, _ = transform_bounds(coord_crs, WGS84_CRS, lng, lat, lng, lat)
+        return (lng, lat, lng, lat)
+
+    @staticmethod
+    def _feature_search_bounds(shape: Dict, shape_crs: CRS) -> BBox:
+        """WGS84 bbox of a GeoJSON geometry (or Feature) in `shape_crs`."""
+        if "geometry" in shape:
+            shape = shape["geometry"]
+        if shape_crs != WGS84_CRS:
+            shape = transform_geom(shape_crs, WGS84_CRS, shape)
+        return feature_bounds(shape)
+
     def assets_for_tile(
         self, x: int, y: int, z: int, **kwargs: Any
     ) -> List[Dict[str, Any]]:
         """Retrieve assets for a tile."""
-        bbox = self.tms.bounds(Tile(x, y, z))
-        return self.get_assets(*bbox, **kwargs)
+        return self.get_assets(*self._tile_search_bounds(x, y, z), **kwargs)
 
     def assets_for_bbox(
         self,
@@ -128,11 +174,8 @@ class PyCSWBackend(BaseBackend):
         **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """Retrieve assets for a bbox."""
-        if coord_crs != WGS84_CRS:
-            xmin, ymin, xmax, ymax = transform_bounds(
-                coord_crs, WGS84_CRS, xmin, ymin, xmax, ymax
-            )
-        return self.get_assets(xmin, ymin, xmax, ymax, **kwargs)
+        bounds = self._bbox_search_bounds(xmin, ymin, xmax, ymax, coord_crs)
+        return self.get_assets(*bounds, **kwargs)
 
     def assets_for_point(
         self,
@@ -142,22 +185,19 @@ class PyCSWBackend(BaseBackend):
         **kwargs: Any,
     ) -> List[Dict[str, Any]]:
         """Retrieve assets for a point."""
-        if coord_crs != WGS84_CRS:
-            lng, lat, _, _ = transform_bounds(coord_crs, WGS84_CRS, lng, lat, lng, lat)
-        return self.get_assets(lng, lat, lng, lat, **kwargs)
+        return self.get_assets(
+            *self._point_search_bounds(lng, lat, coord_crs), **kwargs
+        )
+
+    def assets_for_feature(
+        self, shape: Dict, shape_crs: CRS = WGS84_CRS, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
+        """Retrieve assets for a GeoJSON geometry (searched by its bbox)."""
+        return self.get_assets(*self._feature_search_bounds(shape, shape_crs), **kwargs)
 
     @cached(  # type: ignore
         TTLCache(maxsize=cache_config.maxsize, ttl=cache_config.ttl),
-        key=lambda self, xmin, ymin, xmax, ymax, query=None, limit=None: hashkey(
-            self.client.url,
-            round(xmin, BBOX_PRECISION),
-            round(ymin, BBOX_PRECISION),
-            round(xmax, BBOX_PRECISION),
-            round(ymax, BBOX_PRECISION),
-            repr(query),
-            limit,
-            self.alt_search_crs,
-        ),
+        key=_search_cache_key,
     )
     @retry(
         tries=retry_config.retry,
@@ -184,23 +224,96 @@ class PyCSWBackend(BaseBackend):
             bbox=(xmin, ymin, xmax, ymax), limit=limit, **(query or {})
         )
 
-        if self.alt_search_crs:
-            items += self._search_alt_crs(xmin, ymin, xmax, ymax, query, limit)
+        alt_bounds = self._alt_crs_bounds(xmin, ymin, xmax, ymax)
+        if alt_bounds is not None:
+            items += self.client.search(bbox=alt_bounds, limit=limit, **(query or {}))
 
-        readable = [item for item in items if item.get("bbox") and item.get("assets")]
+        return self._readable(items)
 
-        return unique_by_id(readable, set())
-
-    def _search_alt_crs(
+    @async_cached(
+        TTLCache(maxsize=cache_config.maxsize, ttl=cache_config.ttl),
+        key=_search_cache_key,
+    )
+    @async_retry(
+        tries=retry_config.retry,
+        delay=retry_config.delay,
+        exceptions=RETRYABLE_EXCEPTIONS,
+    )
+    async def aget_assets(
         self,
         xmin: float,
         ymin: float,
         xmax: float,
         ymax: float,
-        query: Optional[Dict[str, Any]],
-        limit: int,
+        query: Optional[Dict[str, Any]] = None,
+        limit: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
-        """Second search with the bounds transformed into `alt_search_crs`."""
+        """`get_assets` over `async_client`; the alt-CRS search runs concurrently."""
+        if self.async_client is None:
+            raise RuntimeError("PyCSWBackend.aget_assets needs an `async_client`")
+
+        limit = limit or pycsw_config.default_limit
+        searches = [
+            self.async_client.search(
+                bbox=(xmin, ymin, xmax, ymax), limit=limit, **(query or {})
+            )
+        ]
+
+        alt_bounds = self._alt_crs_bounds(xmin, ymin, xmax, ymax)
+        if alt_bounds is not None:
+            searches.append(
+                self.async_client.search(bbox=alt_bounds, limit=limit, **(query or {}))
+            )
+
+        pages = await asyncio.gather(*searches)
+        return self._readable([item for page in pages for item in page])
+
+    async def aassets_for_tile(
+        self, x: int, y: int, z: int, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
+        """Async `assets_for_tile`."""
+        return await self.aget_assets(*self._tile_search_bounds(x, y, z), **kwargs)
+
+    async def aassets_for_bbox(
+        self,
+        xmin: float,
+        ymin: float,
+        xmax: float,
+        ymax: float,
+        coord_crs: CRS = WGS84_CRS,
+        **kwargs: Any,
+    ) -> List[Dict[str, Any]]:
+        """Async `assets_for_bbox`."""
+        bounds = self._bbox_search_bounds(xmin, ymin, xmax, ymax, coord_crs)
+        return await self.aget_assets(*bounds, **kwargs)
+
+    async def aassets_for_point(
+        self, lng: float, lat: float, coord_crs: CRS = WGS84_CRS, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
+        """Async `assets_for_point`."""
+        bounds = self._point_search_bounds(lng, lat, coord_crs)
+        return await self.aget_assets(*bounds, **kwargs)
+
+    async def aassets_for_feature(
+        self, shape: Dict, shape_crs: CRS = WGS84_CRS, **kwargs: Any
+    ) -> List[Dict[str, Any]]:
+        """Async `assets_for_feature`."""
+        bounds = self._feature_search_bounds(shape, shape_crs)
+        return await self.aget_assets(*bounds, **kwargs)
+
+    @staticmethod
+    def _readable(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Drop items without a bbox or assets, which cannot be read, and repeats."""
+        readable = [item for item in items if item.get("bbox") and item.get("assets")]
+        return unique_by_id(readable, set())
+
+    def _alt_crs_bounds(
+        self, xmin: float, ymin: float, xmax: float, ymax: float
+    ) -> Optional[Tuple[float, float, float, float]]:
+        """The bounds transformed into `alt_search_crs`, or None to skip that search."""
+        if not self.alt_search_crs:
+            return None
+
         try:
             area = pyproj.CRS.from_user_input(self.alt_search_crs).area_of_use
             # outside its area of use transform_bounds extrapolates rather than fails
@@ -210,7 +323,7 @@ class PyCSWBackend(BaseBackend):
                 or ymax < area.south
                 or ymin > area.north
             ):
-                return []
+                return None
 
             bounds = transform_bounds(
                 WGS84_CRS,
@@ -221,12 +334,12 @@ class PyCSWBackend(BaseBackend):
                 ymax,
             )
         except (pyproj.exceptions.CRSError, rasterio.errors.CRSError):
-            return []
+            return None
 
         if not all(math.isfinite(v) for v in bounds):
-            return []
+            return None
 
-        return self.client.search(bbox=bounds, limit=limit, **(query or {}))
+        return bounds
 
     def tile(
         self,
@@ -236,12 +349,18 @@ class PyCSWBackend(BaseBackend):
         pycsw_query: Optional[Dict[str, Any]] = None,
         limit: Optional[int] = None,
         reverse: bool = False,
+        mosaic_assets: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> Tuple[ImageData, List[Dict[str, Any]]]:
-        """Create a mosaic tile."""
-        mosaic_assets = self.assets_for_tile(
-            tile_x, tile_y, tile_z, query=pycsw_query, limit=limit
-        )
+        """Create a mosaic tile.
+
+        `mosaic_assets` skips the search, e.g. when it was already awaited with
+        `aassets_for_tile`.
+        """
+        if mosaic_assets is None:
+            mosaic_assets = self.assets_for_tile(
+                tile_x, tile_y, tile_z, query=pycsw_query, limit=limit
+            )
         if not mosaic_assets:
             raise NoAssetFoundError(
                 f"No assets found for tile {tile_z}-{tile_x}-{tile_y}"
@@ -272,12 +391,14 @@ class PyCSWBackend(BaseBackend):
         pycsw_query: Optional[Dict[str, Any]] = None,
         coord_crs: CRS = WGS84_CRS,
         limit: Optional[int] = None,
+        mosaic_assets: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> List:
         """Read a point value from every covering item."""
-        mosaic_assets = self.assets_for_point(
-            lon, lat, coord_crs=coord_crs, query=pycsw_query, limit=limit
-        )
+        if mosaic_assets is None:
+            mosaic_assets = self.assets_for_point(
+                lon, lat, coord_crs=coord_crs, query=pycsw_query, limit=limit
+            )
         if not mosaic_assets:
             raise NoAssetFoundError(f"No assets found for point ({lon},{lat})")
 
@@ -307,12 +428,14 @@ class PyCSWBackend(BaseBackend):
         bounds_crs: CRS = WGS84_CRS,
         limit: Optional[int] = None,
         reverse: bool = False,
+        mosaic_assets: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> Tuple[ImageData, List[Dict[str, Any]]]:
         """Create an image from a bbox."""
-        mosaic_assets = self.assets_for_bbox(
-            *bbox, coord_crs=bounds_crs, query=pycsw_query, limit=limit
-        )
+        if mosaic_assets is None:
+            mosaic_assets = self.assets_for_bbox(
+                *bbox, coord_crs=bounds_crs, query=pycsw_query, limit=limit
+            )
         if not mosaic_assets:
             raise NoAssetFoundError("No assets found for bbox input")
 
@@ -346,6 +469,7 @@ class PyCSWBackend(BaseBackend):
         shape_crs: CRS = WGS84_CRS,
         limit: Optional[int] = None,
         reverse: bool = False,
+        mosaic_assets: Optional[List[Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> Tuple[ImageData, List[Dict[str, Any]]]:
         """Create an image from a GeoJSON geometry.
@@ -356,14 +480,10 @@ class PyCSWBackend(BaseBackend):
         if "geometry" in shape:
             shape = shape["geometry"]
 
-        shape_wgs84 = shape
-        if shape_crs != WGS84_CRS:
-            shape_wgs84 = transform_geom(shape_crs, WGS84_CRS, shape)
-
-        xmin, ymin, xmax, ymax = feature_bounds(shape_wgs84)
-        mosaic_assets = self.get_assets(
-            xmin, ymin, xmax, ymax, query=pycsw_query, limit=limit
-        )
+        if mosaic_assets is None:
+            mosaic_assets = self.assets_for_feature(
+                shape, shape_crs=shape_crs, query=pycsw_query, limit=limit
+            )
         if not mosaic_assets:
             raise NoAssetFoundError("No assets found for Geometry")
 

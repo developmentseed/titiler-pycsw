@@ -4,6 +4,12 @@ Registers dynamic mosaic endpoints backed by a pycsw STAC API. Subclasses
 `titiler.core.factory.TilerFactory` to reuse the standard rendering
 dependencies, but builds a `PyCSWBackend` per request instead of opening a
 dataset path.
+
+The image endpoints are `async def` so they can await the catalogue search
+when the app has an `AsyncPyCSWSTACClient` (`TITILER_PYCSW_SEARCH_MODE=async`).
+Reading and rendering always run in the threadpool. Without an async client the
+whole request (search, read and render) runs in one threadpool call, which is
+what a plain `def` endpoint does.
 """
 
 from typing import Callable, Dict, List, Literal, Optional, Type
@@ -17,6 +23,7 @@ from pydantic import Field
 from rio_tiler.constants import WGS84_CRS
 from rio_tiler.mosaic.methods.base import MosaicMethodBase
 from rio_tiler.utils import CRS_to_uri
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
 from typing_extensions import Annotated
@@ -101,7 +108,7 @@ class MosaicTilerFactory(TilerFactory):
             **img_endpoint_params,
             tags=["Mosaic Tiles"],
         )
-        def tile(
+        async def tile(
             tileMatrixSetId: Annotated[
                 Literal[tuple(self.supported_tms.list())],
                 Path(description="Identifier for a supported TileMatrixSet"),
@@ -136,50 +143,60 @@ class MosaicTilerFactory(TilerFactory):
             """Create a mosaic map tile from a pycsw STAC search."""
             tms = self.supported_tms.get(tileMatrixSetId)
 
-            with rasterio.Env(**env):
-                with PyCSWBackend(
-                    client=backend_params.client,
-                    tms=tms,
-                    reader_options={**reader_params.as_dict()},
-                    alt_search_crs=search_options.alt_crs,
-                ) as src_dst:
-                    if MOSAIC_STRICT_ZOOM and (
-                        z < src_dst.minzoom or z > src_dst.maxzoom
-                    ):
-                        raise HTTPException(
-                            400,
-                            f"Invalid ZOOM level {z}. Should be between {src_dst.minzoom} and {src_dst.maxzoom}",
+            backend = PyCSWBackend(
+                client=backend_params.client,
+                async_client=backend_params.async_client,
+                tms=tms,
+                reader_options={**reader_params.as_dict()},
+                alt_search_crs=search_options.alt_crs,
+            )
+            if MOSAIC_STRICT_ZOOM and (z < backend.minzoom or z > backend.maxzoom):
+                raise HTTPException(
+                    400,
+                    f"Invalid ZOOM level {z}. Should be between {backend.minzoom} and {backend.maxzoom}",
+                )
+
+            mosaic_assets = None
+            if backend.async_client is not None:
+                mosaic_assets = await backend.aassets_for_tile(
+                    x, y, z, query=pycsw_query, limit=search_options.limit
+                )
+
+            def _render() -> Response:
+                with rasterio.Env(**env):
+                    with backend as src_dst:
+                        image, assets = src_dst.tile(
+                            x,
+                            y,
+                            z,
+                            pycsw_query=pycsw_query,
+                            limit=search_options.limit,
+                            reverse=search_options.reverse,
+                            mosaic_assets=mosaic_assets,
+                            pixel_selection=pixel_selection,
+                            tilesize=scale * 256,
+                            threads=MOSAIC_THREADS,
+                            **layer_params.as_dict(),
+                            **dataset_params.as_dict(),
                         )
 
-                    image, assets = src_dst.tile(
-                        x,
-                        y,
-                        z,
-                        pycsw_query=pycsw_query,
-                        limit=search_options.limit,
-                        reverse=search_options.reverse,
-                        pixel_selection=pixel_selection,
-                        tilesize=scale * 256,
-                        threads=MOSAIC_THREADS,
-                        **layer_params.as_dict(),
-                        **dataset_params.as_dict(),
-                    )
+                if post_process:
+                    image = post_process(image)
 
-            if post_process:
-                image = post_process(image)
+                content, media_type = self.render_func(
+                    image,
+                    output_format=format,
+                    colormap=colormap,
+                    **render_params.as_dict(),
+                )
 
-            content, media_type = self.render_func(
-                image,
-                output_format=format,
-                colormap=colormap,
-                **render_params.as_dict(),
-            )
+                return Response(
+                    content,
+                    media_type=media_type,
+                    headers=self._image_headers(image, assets),
+                )
 
-            return Response(
-                content,
-                media_type=media_type,
-                headers=self._image_headers(image, assets),
-            )
+            return await run_in_threadpool(_render)
 
     def _tilejson_routes(self) -> None:
         @self.router.get(
@@ -264,7 +281,7 @@ class MosaicTilerFactory(TilerFactory):
             operation_id=f"{self.operation_prefix}getDataForPoint",
             tags=["Mosaic Point"],
         )
-        def point(
+        async def point(
             lon: Annotated[float, Path(description="Longitude")],
             lat: Annotated[float, Path(description="Latitude")],
             pycsw_query=Depends(self.query_dependency),
@@ -277,22 +294,39 @@ class MosaicTilerFactory(TilerFactory):
             env=Depends(self.environment_dependency),
         ) -> Dict:
             """Get pixel values for a point across the mosaic."""
-            with rasterio.Env(**env):
-                with PyCSWBackend(
-                    client=backend_params.client,
-                    reader_options={**reader_params.as_dict()},
-                    alt_search_crs=search_options.alt_crs,
-                ) as src_dst:
-                    values = src_dst.point(
-                        lon,
-                        lat,
-                        pycsw_query=pycsw_query,
-                        coord_crs=coord_crs or WGS84_CRS,
-                        limit=search_options.limit,
-                        threads=MOSAIC_THREADS,
-                        **layer_params.as_dict(),
-                        **dataset_params.as_dict(),
-                    )
+            backend = PyCSWBackend(
+                client=backend_params.client,
+                async_client=backend_params.async_client,
+                reader_options={**reader_params.as_dict()},
+                alt_search_crs=search_options.alt_crs,
+            )
+
+            mosaic_assets = None
+            if backend.async_client is not None:
+                mosaic_assets = await backend.aassets_for_point(
+                    lon,
+                    lat,
+                    coord_crs=coord_crs or WGS84_CRS,
+                    query=pycsw_query,
+                    limit=search_options.limit,
+                )
+
+            def _read() -> List:
+                with rasterio.Env(**env):
+                    with backend as src_dst:
+                        return src_dst.point(
+                            lon,
+                            lat,
+                            pycsw_query=pycsw_query,
+                            coord_crs=coord_crs or WGS84_CRS,
+                            limit=search_options.limit,
+                            mosaic_assets=mosaic_assets,
+                            threads=MOSAIC_THREADS,
+                            **layer_params.as_dict(),
+                            **dataset_params.as_dict(),
+                        )
+
+            values = await run_in_threadpool(_read)
 
             return {
                 "coordinates": [lon, lat],
@@ -319,7 +353,7 @@ class MosaicTilerFactory(TilerFactory):
             **img_endpoint_params,
             tags=["Mosaic Images"],
         )
-        def bbox_image(
+        async def bbox_image(
             minx: Annotated[float, Path(description="Bounding box min X")],
             miny: Annotated[float, Path(description="Bounding box min Y")],
             maxx: Annotated[float, Path(description="Bounding box max X")],
@@ -346,41 +380,60 @@ class MosaicTilerFactory(TilerFactory):
             env=Depends(self.environment_dependency),
         ) -> Response:
             """Create an image from a bbox."""
-            with rasterio.Env(**env):
-                with PyCSWBackend(
-                    client=backend_params.client,
-                    reader_options={**reader_params.as_dict()},
-                    alt_search_crs=search_options.alt_crs,
-                ) as src_dst:
-                    image, assets = src_dst.part(
-                        [minx, miny, maxx, maxy],
-                        pycsw_query=pycsw_query,
-                        limit=search_options.limit,
-                        reverse=search_options.reverse,
-                        dst_crs=dst_crs,
-                        bounds_crs=coord_crs or WGS84_CRS,
-                        pixel_selection=pixel_selection,
-                        threads=MOSAIC_THREADS,
-                        **layer_params.as_dict(),
-                        **image_params.as_dict(),
-                        **dataset_params.as_dict(),
-                    )
-
-            if post_process:
-                image = post_process(image)
-
-            content, media_type = self.render_func(
-                image,
-                output_format=format,
-                colormap=colormap,
-                **render_params.as_dict(),
+            backend = PyCSWBackend(
+                client=backend_params.client,
+                async_client=backend_params.async_client,
+                reader_options={**reader_params.as_dict()},
+                alt_search_crs=search_options.alt_crs,
             )
 
-            return Response(
-                content,
-                media_type=media_type,
-                headers=self._image_headers(image, assets),
-            )
+            mosaic_assets = None
+            if backend.async_client is not None:
+                mosaic_assets = await backend.aassets_for_bbox(
+                    minx,
+                    miny,
+                    maxx,
+                    maxy,
+                    coord_crs=coord_crs or WGS84_CRS,
+                    query=pycsw_query,
+                    limit=search_options.limit,
+                )
+
+            def _render() -> Response:
+                with rasterio.Env(**env):
+                    with backend as src_dst:
+                        image, assets = src_dst.part(
+                            [minx, miny, maxx, maxy],
+                            pycsw_query=pycsw_query,
+                            limit=search_options.limit,
+                            reverse=search_options.reverse,
+                            mosaic_assets=mosaic_assets,
+                            dst_crs=dst_crs,
+                            bounds_crs=coord_crs or WGS84_CRS,
+                            pixel_selection=pixel_selection,
+                            threads=MOSAIC_THREADS,
+                            **layer_params.as_dict(),
+                            **image_params.as_dict(),
+                            **dataset_params.as_dict(),
+                        )
+
+                if post_process:
+                    image = post_process(image)
+
+                content, media_type = self.render_func(
+                    image,
+                    output_format=format,
+                    colormap=colormap,
+                    **render_params.as_dict(),
+                )
+
+                return Response(
+                    content,
+                    media_type=media_type,
+                    headers=self._image_headers(image, assets),
+                )
+
+            return await run_in_threadpool(_render)
 
         @self.router.post(
             "/feature",
@@ -400,7 +453,7 @@ class MosaicTilerFactory(TilerFactory):
             **img_endpoint_params,
             tags=["Mosaic Images"],
         )
-        def feature_image(
+        async def feature_image(
             geojson: Annotated[Feature, Body(description="GeoJSON Feature.")],
             pycsw_query=Depends(self.query_dependency),
             search_options=Depends(self.search_options_dependency),
@@ -424,38 +477,55 @@ class MosaicTilerFactory(TilerFactory):
             env=Depends(self.environment_dependency),
         ) -> Response:
             """Create an image from a GeoJSON feature."""
-            with rasterio.Env(**env):
-                with PyCSWBackend(
-                    client=backend_params.client,
-                    reader_options={**reader_params.as_dict()},
-                    alt_search_crs=search_options.alt_crs,
-                ) as src_dst:
-                    image, assets = src_dst.feature(
-                        geojson.model_dump(exclude_none=True),
-                        pycsw_query=pycsw_query,
-                        limit=search_options.limit,
-                        reverse=search_options.reverse,
-                        dst_crs=dst_crs,
-                        shape_crs=coord_crs or WGS84_CRS,
-                        pixel_selection=pixel_selection,
-                        threads=MOSAIC_THREADS,
-                        **layer_params.as_dict(),
-                        **image_params.as_dict(),
-                        **dataset_params.as_dict(),
-                    )
-
-            if post_process:
-                image = post_process(image)
-
-            content, media_type = self.render_func(
-                image,
-                output_format=format,
-                colormap=colormap,
-                **render_params.as_dict(),
+            backend = PyCSWBackend(
+                client=backend_params.client,
+                async_client=backend_params.async_client,
+                reader_options={**reader_params.as_dict()},
+                alt_search_crs=search_options.alt_crs,
             )
+            shape = geojson.model_dump(exclude_none=True)
 
-            return Response(
-                content,
-                media_type=media_type,
-                headers=self._image_headers(image, assets),
-            )
+            mosaic_assets = None
+            if backend.async_client is not None:
+                mosaic_assets = await backend.aassets_for_feature(
+                    shape,
+                    shape_crs=coord_crs or WGS84_CRS,
+                    query=pycsw_query,
+                    limit=search_options.limit,
+                )
+
+            def _render() -> Response:
+                with rasterio.Env(**env):
+                    with backend as src_dst:
+                        image, assets = src_dst.feature(
+                            shape,
+                            pycsw_query=pycsw_query,
+                            limit=search_options.limit,
+                            reverse=search_options.reverse,
+                            mosaic_assets=mosaic_assets,
+                            dst_crs=dst_crs,
+                            shape_crs=coord_crs or WGS84_CRS,
+                            pixel_selection=pixel_selection,
+                            threads=MOSAIC_THREADS,
+                            **layer_params.as_dict(),
+                            **image_params.as_dict(),
+                            **dataset_params.as_dict(),
+                        )
+
+                if post_process:
+                    image = post_process(image)
+
+                content, media_type = self.render_func(
+                    image,
+                    output_format=format,
+                    colormap=colormap,
+                    **render_params.as_dict(),
+                )
+
+                return Response(
+                    content,
+                    media_type=media_type,
+                    headers=self._image_headers(image, assets),
+                )
+
+            return await run_in_threadpool(_render)
