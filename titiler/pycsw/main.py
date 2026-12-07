@@ -13,33 +13,57 @@ from titiler.core.factory import AlgorithmFactory, TMSFactory
 from titiler.core.middleware import CacheControlMiddleware
 from titiler.mosaic.errors import MOSAIC_STATUS_CODES
 from titiler.pycsw import __version__ as titiler_pycsw_version
-from titiler.pycsw.client import PYCSW_STATUS_CODES, PyCSWSTACClient
+from titiler.pycsw.client import PYCSW_STATUS_CODES, PyCSWSTACClient, SearchClient
+from titiler.pycsw.es_client import ElasticsearchSearchClient, es_http_client
 from titiler.pycsw.factory import MosaicTilerFactory
-from titiler.pycsw.settings import ApiSettings, PyCSWSettings
+from titiler.pycsw.settings import ApiSettings, ElasticsearchSettings, PyCSWSettings
 
 logging.getLogger("rio-tiler").setLevel(logging.ERROR)
 
 settings = ApiSettings()
 pycsw_settings = PyCSWSettings()
+es_settings = ElasticsearchSettings()
+
+
+USER_AGENT = {"User-Agent": f"titiler-pycsw/{titiler_pycsw_version}"}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Share one HTTP client and pycsw STAC client for the app lifetime."""
+    """Share one HTTP client and item-search client for the app lifetime."""
     http_client = httpx.Client(
-        timeout=pycsw_settings.request_timeout,
-        headers={"User-Agent": f"titiler-pycsw/{titiler_pycsw_version}"},
+        timeout=pycsw_settings.request_timeout, headers=USER_AGENT
     )
     app.state.http_client = http_client
-    app.state.pycsw_client = PyCSWSTACClient(
-        url=pycsw_settings.stac_api_url,
-        client=http_client,
-        max_pages=pycsw_settings.max_pages,
-    )
+
+    search_client: SearchClient
+    if pycsw_settings.search_backend == "elasticsearch":
+        # its own client: ES credentials must not leak to the STAC API or assets
+        es_client = es_http_client(
+            es_settings, pycsw_settings.request_timeout, USER_AGENT
+        )
+        app.state.es_http_client = es_client
+        search_client = ElasticsearchSearchClient(
+            url=es_settings.url,
+            index=es_settings.index,
+            client=es_client,
+            settings=es_settings,
+        )
+    else:
+        app.state.es_http_client = None
+        search_client = PyCSWSTACClient(
+            url=pycsw_settings.stac_api_url,
+            client=http_client,
+            max_pages=pycsw_settings.max_pages,
+        )
+
+    app.state.pycsw_client = search_client
     try:
         yield
     finally:
         http_client.close()
+        if app.state.es_http_client is not None:
+            app.state.es_http_client.close()
 
 
 app = FastAPI(
@@ -83,16 +107,29 @@ app.include_router(TMSFactory().router, tags=["Tiling Schemes"])
 app.include_router(AlgorithmFactory().router, tags=["Algorithms"])
 
 
+def _reachable(client: httpx.Client, url: str, below: int = 500) -> bool:
+    try:
+        return client.get(url).status_code < below
+    except httpx.HTTPError:
+        return False
+
+
 @app.get("/healthz", description="Health Check", tags=["Health Check"])
 def ping() -> Dict:
-    """Check that the pycsw STAC API is reachable."""
-    try:
-        resp = app.state.http_client.get(pycsw_settings.stac_api_url)
-        pycsw_online = resp.status_code < 500
-    except httpx.HTTPError:
-        pycsw_online = False
+    """Check that the item-search backend is reachable."""
+    health: Dict = {"search_backend": pycsw_settings.search_backend}
 
-    return {
-        "pycsw_online": pycsw_online,
-        "pycsw_stac_api_url": pycsw_settings.stac_api_url,
-    }
+    if pycsw_settings.search_backend == "elasticsearch":
+        # a missing index or refused credentials is not healthy either
+        index_url = f"{es_settings.url.rstrip('/')}/{es_settings.index}"
+        health["elasticsearch_online"] = _reachable(
+            app.state.es_http_client, index_url, below=400
+        )
+        health["elasticsearch_index"] = es_settings.index
+    else:
+        health["pycsw_online"] = _reachable(
+            app.state.http_client, pycsw_settings.stac_api_url
+        )
+        health["pycsw_stac_api_url"] = pycsw_settings.stac_api_url
+
+    return health

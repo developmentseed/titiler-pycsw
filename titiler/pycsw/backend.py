@@ -35,8 +35,8 @@ from rio_tiler.types import BBox
 
 from titiler.pycsw.client import (
     BBOX_PRECISION,
-    PyCSWSTACClient,
     PyCSWSTACServerError,
+    SearchClient,
     unique_by_id,
 )
 from titiler.pycsw.reader import PyCSWSTACReader
@@ -57,7 +57,8 @@ MISSING_ASSET_EXCEPTIONS = (InvalidAssetName, MissingAssets)
 class PyCSWBackend(BaseBackend):
     """pycsw STAC API Mosaic Backend."""
 
-    client: PyCSWSTACClient = attr.ib()
+    # PyCSWSTACClient, or ElasticsearchSearchClient for the shared-index mode
+    client: SearchClient = attr.ib()
 
     # not tied to a MosaicJSON, so any TMS works
     tms: TileMatrixSet = attr.ib(default=WEB_MERCATOR_TMS)

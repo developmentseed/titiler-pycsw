@@ -8,7 +8,7 @@ from fastapi import HTTPException, Query
 from starlette.requests import Request
 
 from titiler.core.dependencies import DefaultDependency
-from titiler.pycsw.client import DEFAULT_FILTER_LANG, PyCSWSTACClient
+from titiler.pycsw.client import DEFAULT_FILTER_LANG, SearchClient
 from titiler.pycsw.settings import PyCSWSettings
 
 pycsw_settings = PyCSWSettings()
@@ -58,7 +58,8 @@ def PyCSWQueryParams(
                 "CQL2-JSON filter, JSON-encoded. Composes with `collections`, "
                 "`datetime`, `ids` and the bbox. Properties are pycsw field names, "
                 "not STAC ones — `cloudcover`, not `eo:cloud_cover`; an unknown "
-                "name is rejected with the list that works."
+                "name is rejected with the list that works. With the "
+                "Elasticsearch search backend, STAC names work too."
             ),
         ),
     ] = None,
@@ -98,9 +99,9 @@ def PyCSWQueryParams(
 
 @dataclass(init=False)
 class BackendParams(DefaultDependency):
-    """Inject the shared pycsw STAC client (hidden from the OpenAPI schema)."""
+    """Inject the shared item-search client (hidden from the OpenAPI schema)."""
 
-    client: PyCSWSTACClient = field(init=False)
+    client: SearchClient = field(init=False)
 
     def __init__(self, request: Request):
         """Pull the shared client off app state."""

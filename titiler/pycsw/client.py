@@ -2,7 +2,7 @@
 
 import difflib
 import logging
-from typing import Any, Dict, List, NamedTuple, Optional, Set
+from typing import Any, Dict, List, NamedTuple, Optional, Protocol, Set
 
 import httpx
 from cachetools import TTLCache, cached
@@ -106,11 +106,41 @@ class PyCSWInvalidFilterError(PyCSWSTACError):
     """`filter` referenced a property the catalogue cannot filter on."""
 
 
+class SearchBackendConfigError(PyCSWSTACError):
+    """The search backend refused us for reasons the caller cannot fix (auth, index)."""
+
+
 PYCSW_STATUS_CODES = {
     PyCSWSTACError: 400,
     PyCSWSTACServerError: 502,
     PyCSWInvalidFilterError: 400,
+    SearchBackendConfigError: 502,
 }
+
+
+class SearchClient(Protocol):
+    """What the mosaic backend needs from an item-search client."""
+
+    # identifies the catalogue in cache keys
+    url: str
+
+    def search(
+        self,
+        bbox: Optional[BBox] = None,
+        datetime: Optional[str] = None,
+        collections: Optional[List[str]] = None,
+        ids: Optional[List[str]] = None,
+        filter: Optional[Dict[str, Any]] = None,
+        filter_lang: str = ...,
+        sortby: Optional[str] = None,
+        limit: int = ...,
+    ) -> List[Dict[str, Any]]:
+        """Return up to `limit` STAC Item dicts matching the search."""
+        ...
+
+    def close(self) -> None:
+        """Release resources the client owns."""
+        ...
 
 
 def cql2_property_names(node: Any) -> Set[str]:
