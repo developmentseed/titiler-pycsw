@@ -7,7 +7,7 @@ That plugin is not in a pycsw release: it lives on the `repo-abstract` branch
 (geopython/pycsw#1158). It stores each STAC Item as the document `_source` with
 the item id as `_id`, and defines no index mapping, so the field names here are
 settings and the index must map the geometry field as `geo_shape` for bbox
-searches to work. See docs/research/elasticsearch-backend.md.
+searches to work.
 """
 
 import difflib

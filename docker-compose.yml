@@ -41,8 +41,7 @@ services:
   # `docker compose --profile es up --build elasticsearch elasticsearch-init titiler-pycsw-es`
   # There is deliberately no pycsw here: its Elasticsearch repository plugin is
   # unreleased (geopython/pycsw#1158). Index STAC Items as that plugin does,
-  # `PUT /records/_doc/<item id>` with the item JSON as the body; see
-  # docs/research/elasticsearch-backend.md.
+  # `PUT /records/_doc/<item id>` with the item JSON as the body.
   elasticsearch:
     profiles: ["es"]
     image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3

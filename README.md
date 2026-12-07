@@ -58,6 +58,18 @@ All settings are environment variables prefixed `TITILER_PYCSW_`.
 | `REQUEST_TIMEOUT` | `30.0` | Seconds |
 | `CACHE_TTL` / `CACHE_MAXSIZE` | `300` / `512` | Search-response cache |
 | `RETRY` / `DELAY` | `3` / `0.0` | Retries on transport and 5xx errors |
+| `SEARCH_BACKEND` | `stac` | `elasticsearch` searches an index directly (experimental, below) |
+
+### Experimental: searching Elasticsearch directly
+
+`TITILER_PYCSW_SEARCH_BACKEND=elasticsearch` skips pycsw's STAC API and
+searches an Elasticsearch index of STAC Item documents, the layout pycsw's
+**unreleased** Elasticsearch repository plugin writes. Configure it with
+`TITILER_PYCSW_ES_URL`, `_INDEX`, `_USERNAME`/`_PASSWORD` or `_API_KEY`, and
+the `_*_FIELD` settings. The index must map `geometry` as `geo_shape` (see
+`stack/es-mapping.json`). Filters use STAC property names, and the alt-CRS
+search is not available. Experimental: no released pycsw can share an index
+this way yet (see [geopython/pycsw#1158](https://github.com/geopython/pycsw/pull/1158)).
 
 ## Filtering
 
