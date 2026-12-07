@@ -3,11 +3,32 @@
   "stac_version": "1.0.0",
   "id": "demo",
   "title": "titiler-pycsw demo collection",
-  "description": "Sample collection of COG-backed STAC items for the titiler-pycsw POC.",
+  "description": "Three Sentinel-2 L2A true-colour COGs over the San Francisco Bay Area, copied from Earth Search (Element 84) for the titiler-pycsw local stack. Two scenes share MGRS tile 10SEG five days apart (one clear, one cloudy) and one covers the adjacent tile 10SFG, so overlap ordering and spatial mosaicking can both be demonstrated.",
   "license": "proprietary",
+  "keywords": ["sentinel-2", "COG", "demo"],
+  "providers": [
+    {
+      "name": "ESA",
+      "roles": ["producer", "licensor"],
+      "url": "https://sentinel.esa.int/web/sentinel/missions/sentinel-2"
+    },
+    {
+      "name": "Element 84",
+      "roles": ["processor", "host"],
+      "url": "https://registry.opendata.aws/sentinel-2-l2a-cogs/"
+    }
+  ],
   "extent": {
-    "spatial": {"bbox": [[-180, -90, 180, 90]]},
-    "temporal": {"interval": [[null, null]]}
+    "spatial": {"bbox": [[-123.000216, 36.93452, -120.61307, 37.947581]]},
+    "temporal": {
+      "interval": [["2023-06-18T19:04:13.751000Z", "2023-06-23T19:04:13.675000Z"]]
+    }
   },
-  "links": []
+  "links": [
+    {
+      "rel": "license",
+      "href": "https://sentinel.esa.int/documents/247904/690755/Sentinel_Data_Legal_Notice",
+      "title": "Copernicus Sentinel data legal notice"
+    }
+  ]
 }
