@@ -1,0 +1,16 @@
+apiVersion: v2
+name: titiler-pycsw
+description: Dynamic tiling (TiTiler) over a pycsw STAC API
+type: application
+home: https://github.com/developmentseed/titiler-pycsw
+sources:
+  - https://github.com/developmentseed/titiler-pycsw
+keywords:
+  - titiler
+  - pycsw
+  - stac
+  - eoepca
+# Chart version: bump on every chart change (chart-releaser convention).
+version: 0.1.0
+# Image tag used when image.tag is empty; keep equal to titiler/pycsw/__init__.py.
+appVersion: "0.1.0"

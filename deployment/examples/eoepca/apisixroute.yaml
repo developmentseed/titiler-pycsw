@@ -1,0 +1,49 @@
+# EXAMPLE ONLY: nothing applies this file. Mirrors how EOEPCA/eoepca-plus
+# (argocd/eoepca/data-access/parts/route.yaml) publishes the eoAPI raster
+# service: a redirect for the bare prefix, then a route that strips the prefix
+# before proxying. titiler-pycsw generates its URLs with the prefix as long as
+# settings.api.rootPath is set to the same value.
+#
+# Service name assumes `helm install titiler-pycsw ...` (release name equal to
+# the chart name, so fullname is "titiler-pycsw").
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: titiler-pycsw
+  namespace: data-access
+spec:
+  ingressClassName: apisix
+  http:
+    - name: titiler-pycsw-redirect
+      backends:
+        - serviceName: titiler-pycsw
+          servicePort: 8080
+      match:
+        hosts:
+          - eoapi.develop-v2.eoepca.org
+        paths:
+          - /titiler-pycsw
+      plugins:
+        - name: redirect
+          enable: true
+          config:
+            uri: /titiler-pycsw/
+    - name: titiler-pycsw-route
+      backends:
+        - serviceName: titiler-pycsw
+          servicePort: 8080
+      match:
+        hosts:
+          - eoapi.develop-v2.eoepca.org
+        paths:
+          - /titiler-pycsw/
+          - /titiler-pycsw/*
+      plugins:
+        - name: proxy-rewrite
+          enable: true
+          config:
+            regex_uri:
+              - ^(/titiler-pycsw)($|/.*)
+              - $2
+        - name: cors
+          enable: true

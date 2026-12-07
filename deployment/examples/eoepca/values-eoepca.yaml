@@ -1,0 +1,30 @@
+# EXAMPLE ONLY: nothing applies this file. It sketches values for the EOEPCA
+# develop cluster (EOEPCA/eoepca-plus, branch deploy-develop), where the
+# data-access building block runs in namespace "data-access" and the pycsw
+# resource catalogue in namespace "rm". Host and path are placeholders until
+# the data-access team picks them.
+
+image:
+  tag: "0.1.0"
+
+settings:
+  # In-cluster pycsw (rm-resource-catalogue chart: service
+  # resource-catalogue-service, port 80). Same catalogue as the public
+  # https://resource-catalogue.develop-v2.eoepca.org/stac, without leaving the
+  # cluster.
+  stacApiUrl: "http://resource-catalogue-service.rm.svc.cluster.local/stac"
+  # Assets published as server paths would otherwise resolve against the
+  # in-cluster origin above; point them at the public catalogue if clients
+  # outside the cluster need the same hrefs.
+  # assetBaseUrl: "https://resource-catalogue.develop-v2.eoepca.org"
+  api:
+    # Matches the ApisixRoute prefix in apisixroute.yaml.
+    rootPath: "/titiler-pycsw"
+
+# EOEPCA routes with ApisixRoute objects (apisixroute.yaml), not Ingress.
+ingress:
+  enabled: false
+
+# The chart defaults already match the develop cluster's hardening for eoAPI
+# services (non-root, no privilege escalation, all capabilities dropped,
+# RuntimeDefault seccomp), so no securityContext overrides are needed.

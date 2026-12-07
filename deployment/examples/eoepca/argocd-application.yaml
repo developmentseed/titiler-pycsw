@@ -1,0 +1,35 @@
+# EXAMPLE ONLY: nothing applies this file. Shape of the ArgoCD source entry
+# EOEPCA/eoepca-plus uses for charts that live in their upstream repository
+# (compare titiler-openeo in argocd/eoepca/data-access/parts/app-data-access-core.yaml).
+# In practice this would be one more item under `sources:` of the existing
+# data-access-core Application, with values kept in eoepca-plus.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: titiler-pycsw
+  namespace: argocd
+  labels:
+    eoepca/app-name: data-access
+spec:
+  project: eoepca
+  sources:
+    - repoURL: https://github.com/developmentseed/titiler-pycsw
+      path: deployment/helm/titiler-pycsw
+      targetRevision: v0.1.0  # a release tag, once one includes the chart
+      helm:
+        releaseName: titiler-pycsw
+        valueFiles:
+          - $values/argocd/eoepca/data-access/parts/values/values-titiler-pycsw.yaml
+    - repoURL: https://github.com/EOEPCA/eoepca-plus
+      targetRevision: deploy-develop
+      ref: values
+  destination:
+    name: in-cluster
+    namespace: data-access
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

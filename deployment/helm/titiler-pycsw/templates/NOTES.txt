@@ -1,0 +1,21 @@
+titiler-pycsw {{ .Values.image.tag | default .Chart.AppVersion }} searches:
+  {{ .Values.settings.stacApiUrl }}
+
+{{- if .Values.ingress.enabled }}
+
+Published at:
+{{- range .Values.ingress.hosts }}
+{{- $host := .host }}
+{{- range .paths }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ $host }}{{ .path }}
+{{- end }}
+{{- end }}
+{{- else }}
+
+No ingress. To reach it locally:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "titiler-pycsw.fullname" . }} {{ .Values.service.port }}
+  curl http://127.0.0.1:{{ .Values.service.port }}/healthz
+{{- end }}
+
+/healthz reports whether pycsw answered ("pycsw_online"). Check it with:
+  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}

@@ -13,6 +13,9 @@ on:
       - 'tests/**'
       - 'uv.lock'
       - 'Dockerfile'
+      - '.dockerignore'
+      - 'README.md'
+      - 'deployment/**'
       - '.github/workflows/ci.yml'
   pull_request:
 
@@ -79,10 +82,35 @@ jobs:
 
       - name: Check it serves
         run: |
-          docker run -d --name ci -p 8081:8081 titiler-pycsw:ci
+          # same restrictions the Helm chart applies
+          docker run -d --name ci -p 8081:8081 \
+            --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            titiler-pycsw:ci
+          test "$(docker exec ci id -u)" = "65532"
           for _ in $(seq 1 30); do
             curl -sf http://127.0.0.1:8081/healthz >/dev/null && break
             sleep 1
           done
           curl -sf http://127.0.0.1:8081/healthz
           docker rm -f ci
+
+  helm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # helm is preinstalled on GitHub's ubuntu runners
+      - name: Lint the chart
+        run: |
+          helm version
+          chart=deployment/helm/titiler-pycsw
+          helm lint --strict "$chart"
+          for values in "$chart"/ci/*.yaml deployment/examples/eoepca/values-eoepca.yaml; do
+            helm lint --strict "$chart" -f "$values"
+            helm template ci "$chart" -f "$values" > /dev/null
+          done

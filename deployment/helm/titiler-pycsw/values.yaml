@@ -1,0 +1,190 @@
+# Default values for titiler-pycsw.
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/developmentseed/titiler-pycsw
+  # Empty uses the chart's appVersion. Pin a version; do not use "latest".
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# -----------------------------------------------------------------------------
+# Application settings. Each key maps to one TITILER_PYCSW_* environment
+# variable (see README "Configuration"). A key set to null or "" is left out of
+# the ConfigMap, so the application default applies.
+# -----------------------------------------------------------------------------
+settings:
+  # pycsw STAC API to search. The default is the in-cluster service of the
+  # EOEPCA resource catalogue chart (rm-resource-catalogue, namespace "rm").
+  stacApiUrl: "http://resource-catalogue-service.rm.svc.cluster.local/stac"  # TITILER_PYCSW_STAC_API_URL
+  # Base URL for assets whose href is a server path (e.g. "/data/x.tif").
+  # Empty: the origin of stacApiUrl. Set this when stacApiUrl is an in-cluster
+  # address but asset paths should resolve against the public catalogue host.
+  assetBaseUrl: ""            # TITILER_PYCSW_ASSET_BASE_URL
+  defaultLimit: 100           # TITILER_PYCSW_DEFAULT_LIMIT (1-10000)
+  defaultSortby: "-datetime"  # TITILER_PYCSW_DEFAULT_SORTBY
+  maxPages: 10                # TITILER_PYCSW_MAX_PAGES (1-1000)
+  altSearchCrs: ""            # TITILER_PYCSW_ALT_SEARCH_CRS
+  requestTimeout: 30.0        # TITILER_PYCSW_REQUEST_TIMEOUT (seconds)
+  retry: 3                    # TITILER_PYCSW_RETRY
+  delay: 0.0                  # TITILER_PYCSW_DELAY (seconds between retries)
+  cache:
+    ttl: 300                  # TITILER_PYCSW_CACHE_TTL (seconds)
+    maxsize: 512              # TITILER_PYCSW_CACHE_MAXSIZE (entries, per worker)
+    disable: false            # TITILER_PYCSW_CACHE_DISABLE
+  api:
+    name: "titiler-pycsw"     # TITILER_PYCSW_NAME (OpenAPI title)
+    # Path prefix the service is published under, e.g. "/pycsw". Works whether
+    # or not the ingress strips the prefix before forwarding.
+    rootPath: ""              # TITILER_PYCSW_ROOT_PATH
+    corsOrigins: ["*"]        # TITILER_PYCSW_CORS_ORIGINS (joined with ",")
+    # Use "private, no-store" if tiles may differ per user (e.g. behind an
+    # auth proxy), as EOEPCA does for its eoAPI raster service.
+    cachecontrol: "public, max-age=3600"  # TITILER_PYCSW_CACHECONTROL
+    debug: false              # TITILER_PYCSW_DEBUG
+
+# Web server (uvicorn) settings.
+server:
+  # Container port uvicorn listens on (UVICORN_PORT).
+  port: 8081
+  # Worker processes per pod (WEB_CONCURRENCY). Each worker has its own search
+  # cache, so prefer scaling replicas over workers.
+  workers: 1
+  # Trust X-Forwarded-Proto/-For from these addresses (FORWARDED_ALLOW_IPS), so
+  # TileJSON URLs come out as https behind a TLS-terminating ingress.
+  forwardedAllowIps: "*"
+
+# Extra plain environment variables, rendered into the ConfigMap.
+# Defaults: GDAL tuning for remote COG reads, as in eoapi-k8s's raster service.
+env:
+  GDAL_CACHEMAX: "200"
+  GDAL_DISABLE_READDIR_ON_OPEN: "EMPTY_DIR"
+  GDAL_INGESTED_BYTES_AT_OPEN: "32768"
+  GDAL_HTTP_MERGE_CONSECUTIVE_RANGES: "YES"
+  GDAL_HTTP_MULTIPLEX: "YES"
+  GDAL_HTTP_VERSION: "2"
+  VSI_CACHE: "TRUE"
+  VSI_CACHE_SIZE: "5000000"
+  CPL_TMPDIR: "/tmp"
+  PYTHONWARNINGS: "ignore"
+
+# Extra container env entries (full EnvVar objects, e.g. valueFrom secretKeyRef).
+extraEnv: []
+# Extra envFrom sources, e.g. a Secret holding AWS_ACCESS_KEY_ID for S3 assets.
+envFrom: []
+#  - secretRef:
+#      name: titiler-pycsw-s3
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # The app never talks to the Kubernetes API.
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  capabilities:
+    drop:
+      - ALL
+
+service:
+  type: ClusterIP
+  port: 8080
+  annotations: {}
+
+# Standard Kubernetes Ingress. EOEPCA's develop cluster routes with APISIX
+# ApisixRoute objects kept outside the charts instead; see
+# deployment/examples/eoepca/.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: titiler-pycsw.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  #  - secretName: titiler-pycsw-tls
+  #    hosts:
+  #      - titiler-pycsw.local
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    cpu: "1"
+    memory: 2Gi
+
+# /healthz returns 200 even when pycsw is down, but it waits on pycsw for up to
+# settings.requestTimeout when pycsw is unreachable or slow. Liveness therefore
+# checks the socket only, so a catalogue outage does not restart every pod
+# (same split as eoapi-k8s's raster service). Readiness and startup use /healthz.
+startupProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 2
+  timeoutSeconds: 5
+  failureThreshold: 30
+livenessProbe:
+  tcpSocket:
+    port: http
+  periodSeconds: 15
+  timeoutSeconds: 2
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 3
+
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 75
+  # targetMemoryUtilizationPercentage: 80
+  behavior: {}
+
+podDisruptionBudget:
+  enabled: false
+  minAvailable: 1
+  # maxUnavailable: 1
+
+terminationGracePeriodSeconds: 30
+
+# Writable scratch space for GDAL (CPL_TMPDIR) under a read-only root filesystem.
+tmpVolume:
+  sizeLimit: 1Gi
+
+extraVolumes: []
+extraVolumeMounts: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+topologySpreadConstraints: []

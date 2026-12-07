@@ -1,0 +1,51 @@
+# Turns on every optional template, for `helm lint` / `helm template` in CI.
+image:
+  tag: "0.1.0"
+settings:
+  stacApiUrl: "https://catalogue.example.org/stac"
+  assetBaseUrl: "https://catalogue.example.org"
+  altSearchCrs: "EPSG:3857"
+  api:
+    rootPath: "/pycsw"
+    corsOrigins: ["https://a.example.org", "https://b.example.org"]
+    cachecontrol: "private, no-store"
+server:
+  workers: 2
+extraEnv:
+  - name: AWS_ACCESS_KEY_ID
+    valueFrom:
+      secretKeyRef:
+        name: s3-credentials
+        key: access-key
+envFrom:
+  - secretRef:
+      name: titiler-pycsw-extra
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: tiles.example.org
+      paths:
+        - path: /pycsw
+          pathType: Prefix
+  tls:
+    - secretName: tiles-tls
+      hosts:
+        - tiles.example.org
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 6
+  targetMemoryUtilizationPercentage: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+podDisruptionBudget:
+  enabled: true
+topologySpreadConstraints:
+  - maxSkew: 1
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/name: titiler-pycsw

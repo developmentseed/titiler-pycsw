@@ -1,0 +1,46 @@
+{{- $s := .Values.settings }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "titiler-pycsw.fullname" . }}-env
+  labels:
+    {{- include "titiler-pycsw.labels" . | nindent 4 }}
+data:
+  # pycsw connection (PyCSWSettings)
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_STAC_API_URL" $s.stacApiUrl) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_ASSET_BASE_URL" $s.assetBaseUrl) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_DEFAULT_LIMIT" $s.defaultLimit) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_DEFAULT_SORTBY" $s.defaultSortby) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_MAX_PAGES" $s.maxPages) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_ALT_SEARCH_CRS" $s.altSearchCrs) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_REQUEST_TIMEOUT" $s.requestTimeout) }}
+  # retries (RetrySettings)
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_RETRY" $s.retry) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_DELAY" $s.delay) }}
+  # search-response cache (CacheSettings)
+  {{- with $s.cache }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_CACHE_TTL" .ttl) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_CACHE_MAXSIZE" .maxsize) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_CACHE_DISABLE" .disable) }}
+  {{- end }}
+  # API (ApiSettings)
+  {{- with $s.api }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_NAME" .name) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_ROOT_PATH" .rootPath) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_CACHECONTROL" .cachecontrol) }}
+  {{- include "titiler-pycsw.envEntry" (list "TITILER_PYCSW_DEBUG" .debug) }}
+  {{- if not (kindIs "invalid" .corsOrigins) }}
+  {{- /* always rendered: an empty list must reach the app as "" (no origin allowed), not fall back to "*" */}}
+  TITILER_PYCSW_CORS_ORIGINS: {{ join "," .corsOrigins | quote }}
+  {{- end }}
+  {{- end }}
+  # uvicorn
+  UVICORN_PORT: {{ .Values.server.port | toString | quote }}
+  WEB_CONCURRENCY: {{ .Values.server.workers | toString | quote }}
+  {{- include "titiler-pycsw.envEntry" (list "FORWARDED_ALLOW_IPS" .Values.server.forwardedAllowIps) }}
+  {{- with .Values.env }}
+  # extra environment
+  {{- range $k, $v := . }}
+  {{ $k }}: {{ $v | toString | quote }}
+  {{- end }}
+  {{- end }}
