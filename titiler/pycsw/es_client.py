@@ -181,6 +181,23 @@ class ElasticsearchSearchClient:
 
         return fields
 
+    def check_geometry_mapping(self) -> None:
+        """Fail clearly when the index cannot answer a spatial query.
+
+        pycsw's plugin creates no mapping, and ES's dynamic mapping turns a
+        GeoJSON geometry into a plain object, on which `geo_shape` queries 400.
+        """
+        field = self.settings.geometry_field
+        kind = self.mapping().get(field)
+        if kind is None or kind in ("geo_shape", "shape"):
+            return
+
+        raise SearchBackendConfigError(
+            f"`{field}` in {self.url} is mapped as `{kind}`, not `geo_shape`, so "
+            "bbox searches cannot run; recreate the index with a geo_shape "
+            "mapping (see stack/es-mapping.json) and reindex."
+        )
+
     # -- field names ------------------------------------------------------
 
     def field(self, name: str) -> str:
@@ -460,6 +477,9 @@ class ElasticsearchSearchClient:
             # geo_shape only holds lon/lat, so an alt-CRS search can match nothing
             logger.debug("skipping non lon/lat bbox %s on Elasticsearch", bbox)
             return []
+
+        if bbox is not None:
+            self.check_geometry_mapping()
 
         if filter is not None:
             if filter_lang != DEFAULT_FILTER_LANG:

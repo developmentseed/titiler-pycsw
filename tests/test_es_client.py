@@ -336,6 +336,35 @@ def test_unreadable_mapping_skips_validation_and_keyword_rewrite():
 
 
 @respx.mock
+def test_bbox_search_on_an_object_mapped_geometry_is_a_config_error():
+    """ES's dynamic mapping of a GeoJSON geometry cannot answer geo_shape."""
+    mapping = {
+        INDEX: {
+            "mappings": {
+                "properties": {
+                    "geometry": {
+                        "properties": {
+                            "type": {"type": "text"},
+                            "coordinates": {"type": "float"},
+                        }
+                    }
+                }
+            }
+        }
+    }
+    client = _client(mapping)
+    route = respx.post(f"{INDEX_URL}/_search")
+
+    with pytest.raises(SearchBackendConfigError, match="geo_shape"):
+        client.search(bbox=(0, 0, 1, 1))
+    assert not route.called
+
+    # non-spatial searches still work
+    route.mock(return_value=httpx.Response(200, json=_hits(ITEM)))
+    assert client.search(collections=["my-collection"])
+
+
+@respx.mock
 def test_hits_become_items_with_id_and_bbox_filled_in():
     client = _client()
     source = {k: v for k, v in ITEM.items() if k not in ("id", "bbox")}
