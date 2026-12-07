@@ -1,0 +1,30 @@
+{
+  "mappings": {
+    "dynamic": true,
+    "properties": {
+      "id": {"type": "keyword"},
+      "type": {"type": "keyword"},
+      "collection": {"type": "keyword"},
+      "stac_version": {"type": "keyword"},
+      "geometry": {"type": "geo_shape"},
+      "bbox": {"type": "double"},
+      "properties": {
+        "properties": {
+          "datetime": {"type": "date"},
+          "start_datetime": {"type": "date"},
+          "end_datetime": {"type": "date"},
+          "created": {"type": "date"},
+          "updated": {"type": "date"},
+          "platform": {"type": "keyword"},
+          "instruments": {"type": "keyword"},
+          "eo:cloud_cover": {"type": "float"},
+          "proj:code": {"type": "keyword"},
+          "proj:epsg": {"type": "integer"}
+        }
+      },
+      "assets": {"type": "object", "enabled": false},
+      "links": {"type": "object", "enabled": false},
+      "extent": {"type": "object", "enabled": false}
+    }
+  }
+}
