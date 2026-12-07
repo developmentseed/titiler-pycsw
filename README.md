@@ -22,11 +22,41 @@ A local pycsw to load your own records into:
 
 ```bash
 docker compose up --build          # pycsw on :8000, tiler on :8081
+python stack/seed.py --wait 60     # load the sample records
 ```
 
-It starts with an empty repository; `stack/` has a sample collection and item
-to POST into the transactional endpoints. The sample item's asset href is a
-placeholder — point it at a real COG before expecting pixels.
+pycsw starts with an empty repository. `stack/seed.py` loads
+`stack/sample_collection.json` and every item in `stack/items/` through pycsw's
+STAC transactional endpoints. It uses only the standard library, and running it
+again replaces the records. Pass `--url` if pycsw's STAC root is not
+`http://localhost:8000/stac`.
+
+The sample items are three Sentinel-2 L2A true-colour COGs over the San
+Francisco Bay Area, read from the public `sentinel-cogs` bucket, so the tiler
+needs internet access. Two cover the same MGRS tile five days apart, one clear
+and one cloudy, so `sortby` visibly changes the result. The third covers the
+adjacent tile. Try:
+
+```
+http://localhost:8081/mosaic/bbox/-122.6,37.6,-122.2,37.95/512x512.png?assets=visual&sortby=datetime
+```
+
+## Notebooks
+
+`docs/notebooks/` has two tutorials that run against the compose stack:
+
+- `quickstart.ipynb` checks the stack, seeds it, and shows TileJSON, a map,
+  `/point` and `/bbox`.
+- `searching.ipynb` covers `collections`, `ids`, `datetime`, `sortby`, `limit`,
+  `alt_crs`, `filter` and `POST /feature`.
+
+```bash
+uv sync --extra notebook           # or: pip install -e ".[notebook]"
+uv run jupyter lab docs/notebooks/
+```
+
+They read `PYCSW_URL` (default `http://localhost:8000/stac`) and `TILER_URL`
+(default `http://localhost:8081`) from the environment.
 
 ## Endpoints
 

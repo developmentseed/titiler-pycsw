@@ -47,6 +47,13 @@ uvicorn = [
 lambda = [
     "mangum>=0.19",
 ]
+# for the tutorials in docs/notebooks/
+notebook = [
+    "jupyterlab>=4.0",
+    "ipykernel>=6.0",
+    "nbconvert>=7.0",
+    "folium>=0.17",
+]
 
 [dependency-groups]
 dev = [
