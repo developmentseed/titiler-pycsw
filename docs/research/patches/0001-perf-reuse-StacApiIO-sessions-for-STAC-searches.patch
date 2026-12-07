@@ -1,0 +1,179 @@
+From d63d95975816b2944d46cb57d48ab54cda6f87ed Mon Sep 17 00:00:00 2001
+From: ividito <isayah@developmentseed.org>
+Date: Mon, 7 Dec 2026 11:59:21 -0400
+Subject: [PATCH] perf: reuse StacApiIO sessions for STAC searches
+
+STACAPIBackend.get_assets and get_stac_item built a new StacApiIO, and
+with it a new requests.Session, for every uncached search, so each tile
+that missed the TTL cache paid a fresh TCP (and TLS) handshake to the
+STAC API.
+
+Add dependencies.get_stac_io(headers): a thread-local LRU of StacApiIO
+instances keyed by the forwarded headers, so connections are kept alive
+between searches without sharing a Session across threads or between
+requests forwarding different credentials. Client.open call sites are
+left as they are because Client.open mutates its StacApiIO via update().
+---
+ tests/test_backend.py           | 35 ++++++++++++++++++++++++
+ titiler/stacapi/backend.py      | 10 ++-----
+ titiler/stacapi/dependencies.py | 47 +++++++++++++++++++++++++++------
+ 3 files changed, 76 insertions(+), 16 deletions(-)
+
+diff --git a/tests/test_backend.py b/tests/test_backend.py
+index 54d9550..02ea407 100644
+--- a/tests/test_backend.py
++++ b/tests/test_backend.py
+@@ -2,6 +2,7 @@
+ 
+ import json
+ import os
++import threading
+ from unittest.mock import patch
+ 
+ from geojson_pydantic import Polygon
+@@ -82,3 +83,37 @@ def test_stac_backend(get_assets, rio):
+         )
+         assert img.count == 2
+         assert img.band_descriptions == ["cog_b1", "cog_b3"]
++
++
++def test_get_stac_io_reused_per_thread_and_headers():
++    """One StacApiIO (and its HTTP session) per thread and set of headers."""
++    from titiler.stacapi.dependencies import get_stac_io
++
++    a = get_stac_io({"Authorization": "a"})
++    assert get_stac_io({"Authorization": "a"}) is a
++    assert get_stac_io({"Authorization": "b"}) is not a
++    assert get_stac_io(None) is get_stac_io({})
++
++    other = []
++    worker = threading.Thread(
++        target=lambda: other.append(get_stac_io({"Authorization": "a"}))
++    )
++    worker.start()
++    worker.join()
++    assert other[0] is not a
++
++
++@patch("titiler.stacapi.backend.ItemSearch")
++def test_get_assets_reuses_stac_io(item_search):
++    """Uncached searches share the thread's StacApiIO, not a new session each."""
++    item_search.return_value.items_as_dicts.return_value = []
++
++    backend = STACAPIBackend(
++        input=Search(), api_params=APIParams(url="http://endpoint.stac")
++    )
++    backend.get_assets(Polygon.from_bounds(100, 10, 101, 11))
++    backend.get_assets(Polygon.from_bounds(101, 11, 102, 12))
++
++    assert item_search.call_count == 2
++    first, second = (c.kwargs["stac_io"] for c in item_search.call_args_list)
++    assert first is second
+diff --git a/titiler/stacapi/backend.py b/titiler/stacapi/backend.py
+index c9c77f0..8f7423f 100644
+--- a/titiler/stacapi/backend.py
++++ b/titiler/stacapi/backend.py
+@@ -21,7 +21,7 @@ from rio_tiler.types import BBox
+ from rio_tiler.utils import CRS_to_uri
+ from urllib3 import Retry
+ 
+-from titiler.stacapi.dependencies import APIParams, Search
++from titiler.stacapi.dependencies import APIParams, Search, get_stac_io
+ from titiler.stacapi.reader import Item, SimpleSTACReader
+ from titiler.stacapi.settings import CacheSettings, ItemsSettings, RetrySettings
+ 
+@@ -144,13 +144,7 @@ class STACAPIBackend(BaseBackend):
+         }
+         fields = fields or ["assets", "id", "bbox", "collection"]
+ 
+-        stac_api_io = StacApiIO(
+-            max_retries=Retry(
+-                total=retry_config.retry,
+-                backoff_factor=retry_config.retry_factor,
+-            ),
+-            headers=self.api_params.get("headers", {}),
+-        )
++        stac_api_io = get_stac_io(self.api_params.get("headers", {}))
+ 
+         params = {
+             **search_query,
+diff --git a/titiler/stacapi/dependencies.py b/titiler/stacapi/dependencies.py
+index 0d7bb7e..6367b65 100644
+--- a/titiler/stacapi/dependencies.py
++++ b/titiler/stacapi/dependencies.py
+@@ -1,12 +1,13 @@
+ """titiler-stacapi dependencies."""
+ 
+ import json
++import threading
+ from dataclasses import dataclass, field
+ from threading import Lock
+ from typing import Any, Literal, NotRequired, TypedDict
+ 
+ import pystac
+-from cachetools import TTLCache, cached
++from cachetools import LRUCache, TTLCache, cached
+ from cachetools.keys import hashkey
+ from fastapi import HTTPException, Path, Query
+ from pystac_client import ItemSearch
+@@ -26,6 +27,42 @@ items_config = ItemsSettings()
+ 
+ ttl_cache: TTLCache = TTLCache(maxsize=cache_config.maxsize, ttl=cache_config.ttl)
+ 
++# Per-thread `StacApiIO` instances, one per distinct set of forwarded headers.
++_stac_io_local = threading.local()
++STAC_IO_PER_THREAD = 16
++
++
++def get_stac_io(headers: dict | None = None) -> StacApiIO:
++    """Return a `StacApiIO` to search the STAC API with, reused across requests.
++
++    `StacApiIO` wraps a `requests.Session`, so reusing it keeps HTTP(S)
++    connections to the STAC API alive between searches instead of paying a new
++    TCP (and TLS) handshake for every uncached tile. Sessions are not shared
++    between threads, and requests forwarding different headers (e.g. user
++    credentials) get different instances.
++
++    Only use the returned object for read-only calls such as `ItemSearch`:
++    `pystac_client.Client.open` calls `StacApiIO.update()`, which would change
++    the headers or parameters other requests on this thread send.
++    """
++    pool = getattr(_stac_io_local, "pool", None)
++    if pool is None:
++        pool = _stac_io_local.pool = LRUCache(maxsize=STAC_IO_PER_THREAD)
++
++    key = json.dumps(headers or {}, sort_keys=True)
++    stac_io = pool.get(key)
++    if stac_io is None:
++        stac_io = StacApiIO(
++            max_retries=Retry(
++                total=retry_config.retry,
++                backoff_factor=retry_config.retry_factor,
++            ),
++            headers=headers,
++        )
++        pool[key] = stac_io
++
++    return stac_io
++
+ 
+ class APIParams(TypedDict):
+     """STAC API Parameters."""
+@@ -59,13 +96,7 @@ def get_stac_item(
+     headers: dict | None = None,
+ ) -> pystac.Item:
+     """Get STAC Item from STAC API."""
+-    stac_api_io = StacApiIO(
+-        max_retries=Retry(
+-            total=retry_config.retry,
+-            backoff_factor=retry_config.retry_factor,
+-        ),
+-        headers=headers,
+-    )
++    stac_api_io = get_stac_io(headers)
+     results = ItemSearch(
+         f"{url}/search", stac_io=stac_api_io, collections=[collection_id], ids=[item_id]
+     )
+-- 
+2.50.1
+
