@@ -5,7 +5,9 @@ that file is the source of truth and the release tag has to agree with it.
 
 ## Cutting a release
 
-1. Bump `__version__` in `titiler/pycsw/__init__.py`.
+1. Bump `__version__` in `titiler/pycsw/__init__.py`, and `appVersion` in
+   `deployment/helm/titiler-pycsw/Chart.yaml` to match (a test checks this).
+   Bump the chart's own `version` whenever anything under the chart changes.
 2. Merge to `main`.
 3. Publish a GitHub Release whose tag is the version, with or without a leading
    `v` (`0.1.0` and `v0.1.0` both work).

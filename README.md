@@ -45,19 +45,80 @@ Search is controlled by `collections`, `ids`, `datetime`, `sortby`, `filter`,
 
 ## Configuration
 
-All settings are environment variables prefixed `TITILER_PYCSW_`.
+All settings are environment variables. They are also read from a `.env` file
+in the working directory.
+
+**Catalogue and search**
 
 | Variable | Default | Notes |
 |---|---|---|
-| `STAC_API_URL` | `http://localhost:8000/stac` | Catalogue to search |
-| `DEFAULT_LIMIT` | `100` | Items per mosaic request |
-| `DEFAULT_SORTBY` | `-datetime` | Decides which item wins overlapping pixels |
-| `MAX_PAGES` | `10` | `rel=next` hops per search; each is a round trip |
-| `ASSET_BASE_URL` | catalogue origin | Base for assets published as server paths |
-| `ALT_SEARCH_CRS` | unset | CRS for a second bbox search, for items whose `bbox` is projected |
-| `REQUEST_TIMEOUT` | `30.0` | Seconds |
-| `CACHE_TTL` / `CACHE_MAXSIZE` | `300` / `512` | Search-response cache |
-| `RETRY` / `DELAY` | `3` / `0.0` | Retries on transport and 5xx errors |
+| `TITILER_PYCSW_STAC_API_URL` | `http://localhost:8000/stac` | Catalogue to search |
+| `TITILER_PYCSW_DEFAULT_LIMIT` | `100` | Items per mosaic request (1–10000); `limit` overrides it per request |
+| `TITILER_PYCSW_DEFAULT_SORTBY` | `-datetime` | Decides which item wins overlapping pixels; `sortby` overrides it |
+| `TITILER_PYCSW_MAX_PAGES` | `10` | `rel=next` hops per search (1–1000); each is a round trip |
+| `TITILER_PYCSW_ASSET_BASE_URL` | catalogue origin | Base for assets published as server paths |
+| `TITILER_PYCSW_ALT_SEARCH_CRS` | unset | CRS for a second bbox search, for items whose `bbox` is projected; `alt_crs` overrides it |
+| `TITILER_PYCSW_REQUEST_TIMEOUT` | `30.0` | Seconds, for every call to pycsw, including `/healthz` |
+| `TITILER_PYCSW_RETRY` | `3` | Retries on transport and 5xx errors |
+| `TITILER_PYCSW_DELAY` | `0.0` | Seconds between retries |
+| `TITILER_PYCSW_CACHE_TTL` | `300` | Seconds a search response is cached |
+| `TITILER_PYCSW_CACHE_MAXSIZE` | `512` | Cached search responses, per worker process |
+| `TITILER_PYCSW_CACHE_DISABLE` | `false` | `true` turns the search cache off |
+
+**API**
+
+| Variable | Default | Notes |
+|---|---|---|
+| `TITILER_PYCSW_NAME` | `titiler-pycsw` | Title in the OpenAPI document |
+| `TITILER_PYCSW_ROOT_PATH` | empty | Path prefix the service is published under, e.g. `/pycsw`; works whether or not the proxy strips it |
+| `TITILER_PYCSW_CORS_ORIGINS` | `*` | Comma-separated allowed origins |
+| `TITILER_PYCSW_CACHECONTROL` | `public, max-age=3600` | `Cache-Control` on responses (empty tiles always get `no-store`) |
+| `TITILER_PYCSW_DEBUG` | `false` | Not used yet |
+
+**Server** (read by uvicorn in the Docker image)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `UVICORN_HOST` | `0.0.0.0` | Bind address |
+| `UVICORN_PORT` | `8081` | Listen port |
+| `WEB_CONCURRENCY` | `1` | Worker processes; each has its own search cache |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1,::1` | Proxies trusted for `X-Forwarded-Proto`; set `*` behind an ingress so TileJSON URLs use `https` |
+
+GDAL's own variables (`GDAL_DISABLE_READDIR_ON_OPEN`, `VSI_CACHE`, `AWS_*`, …)
+apply to asset reads as in any TiTiler deployment; `docker-compose.yml` and the
+Helm chart set sensible ones.
+
+## Deployment
+
+The image is published to `ghcr.io/developmentseed/titiler-pycsw` (see
+[RELEASING.md](RELEASING.md)). It runs as uid 65532, works with a read-only root
+filesystem as long as `/tmp` is writable, and has a `HEALTHCHECK` on `/healthz`.
+
+```bash
+docker run -p 8081:8081 \
+  -e TITILER_PYCSW_STAC_API_URL="https://host/pycsw/stac" \
+  -e WEB_CONCURRENCY=2 \
+  ghcr.io/developmentseed/titiler-pycsw:latest
+```
+
+For Kubernetes, [`deployment/helm/titiler-pycsw`](deployment/helm/titiler-pycsw)
+is a Helm chart with a Deployment, Service, ConfigMap (one key per setting
+above), and optional Ingress, HorizontalPodAutoscaler and PodDisruptionBudget:
+
+```bash
+helm install titiler-pycsw deployment/helm/titiler-pycsw \
+  --set settings.stacApiUrl=http://pycsw.catalogue.svc.cluster.local/stac
+helm test titiler-pycsw
+```
+
+`/healthz` answers 200 whether or not pycsw is reachable (`pycsw_online` in the
+body says which), but it waits up to `REQUEST_TIMEOUT` when pycsw hangs. The
+chart therefore checks only the socket for liveness and uses `/healthz` for
+startup and readiness.
+
+[`deployment/examples/eoepca`](deployment/examples/eoepca) has example values, an
+`ApisixRoute` and an ArgoCD `Application` in the shape the EOEPCA develop cluster
+uses. Nothing applies them.
 
 ## Filtering
 
