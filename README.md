@@ -55,20 +55,34 @@ http://localhost:8081/mosaic/bbox/-22.2,63.93,-20.85,64.3/640x400.png?assets=vis
 
 ## Notebooks
 
-`docs/notebooks/` has two tutorials that run against the compose stack:
+`docs/notebooks/` has two tutorials:
 
 - `quickstart.ipynb` checks the stack, seeds it, and shows TileJSON, a map,
   `/point` and `/bbox`.
 - `searching.ipynb` covers `collections`, `ids`, `datetime`, `sortby`, `limit`,
-  `alt_crs`, `filter` and `POST /feature`.
+  `alt_crs`, `filter`, `POST /feature`, and how paging interacts with `filter`.
+
+Their packages are in the `notebook` dependency group, which is not part of the
+published package:
 
 ```bash
 uv sync --group notebook           # or, with pip >= 25.1: pip install --group notebook -e .
 uv run jupyter lab docs/notebooks/
 ```
 
-They read `PYCSW_URL` (default `http://localhost:8000/stac`) and `TILER_URL`
-(default `http://localhost:8081`) from the environment.
+By default they run against the compose stack. Set `CATALOGUE=develop-v2` to
+run them read-only against EOEPCA's develop-v2 catalogue instead. They then
+skip seeding and expect a tiler on port 8082 that reads it:
+
+```bash
+TITILER_PYCSW_STAC_API_URL=https://resource-catalogue.develop-v2.eoepca.org/stac \
+  uv run --extra uvicorn uvicorn titiler.pycsw.main:app --port 8082
+CATALOGUE=develop-v2 uv run jupyter lab docs/notebooks/
+```
+
+develop-v2 is a shared service: keep requests small, and never seed it.
+`PYCSW_URL` and `TILER_URL` override the default addresses (local:
+`http://localhost:8000/stac` and `http://localhost:8081`).
 
 ## Endpoints
 
