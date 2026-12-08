@@ -51,7 +51,7 @@ http://localhost:8081/mosaic/bbox/-122.6,37.6,-122.2,37.95/512x512.png?assets=vi
   `alt_crs`, `filter` and `POST /feature`.
 
 ```bash
-uv sync --extra notebook           # or: pip install -e ".[notebook]"
+uv sync --group notebook           # or, with pip >= 25.1: pip install --group notebook -e .
 uv run jupyter lab docs/notebooks/
 ```
 

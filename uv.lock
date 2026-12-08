@@ -4041,14 +4041,6 @@ dependencies = [
 lambda = [
     { name = "mangum" },
 ]
-notebook = [
-    { name = "folium", version = "0.20.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "folium", version = "1.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "ipykernel", version = "7.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
-    { name = "ipykernel", version = "7.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-    { name = "jupyterlab" },
-    { name = "nbconvert" },
-]
 uvicorn = [
     { name = "uvicorn" },
 ]
@@ -4062,20 +4054,24 @@ dev = [
     { name = "respx" },
     { name = "ruff" },
 ]
+notebook = [
+    { name = "folium", version = "0.20.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "folium", version = "1.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "ipykernel", version = "7.3.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "ipykernel", version = "7.4.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+    { name = "jupyterlab" },
+    { name = "nbconvert" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "attrs", specifier = ">=23.0" },
     { name = "cachetools", specifier = ">=5.0" },
     { name = "cogeo-mosaic", specifier = ">=8.0,<9.0" },
-    { name = "folium", marker = "extra == 'notebook'", specifier = ">=0.17" },
     { name = "geojson-pydantic", specifier = ">=1.0" },
     { name = "httpx", specifier = ">=0.27" },
-    { name = "ipykernel", marker = "extra == 'notebook'", specifier = ">=6.0" },
-    { name = "jupyterlab", marker = "extra == 'notebook'", specifier = ">=4.0" },
     { name = "mangum", marker = "extra == 'lambda'", specifier = ">=0.19" },
     { name = "morecantile", specifier = ">=5.0" },
-    { name = "nbconvert", marker = "extra == 'notebook'", specifier = ">=7.0" },
     { name = "pydantic", specifier = ">=2.4,<3.0" },
     { name = "pydantic-settings", specifier = ">=2.0" },
     { name = "rio-tiler", specifier = ">=7.0,<8.0" },
@@ -4083,7 +4079,7 @@ requires-dist = [
     { name = "titiler-mosaic", specifier = ">=0.21,<0.24" },
     { name = "uvicorn", marker = "extra == 'uvicorn'" },
 ]
-provides-extras = ["lambda", "notebook", "uvicorn"]
+provides-extras = ["lambda", "uvicorn"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -4093,6 +4089,12 @@ dev = [
     { name = "pytest-cov" },
     { name = "respx" },
     { name = "ruff" },
+]
+notebook = [
+    { name = "folium", specifier = ">=0.17" },
+    { name = "ipykernel", specifier = ">=6.0" },
+    { name = "jupyterlab", specifier = ">=4.0" },
+    { name = "nbconvert", specifier = ">=7.0" },
 ]
 
 [[package]]
