@@ -29,16 +29,28 @@ pycsw starts with an empty repository. `stack/seed.py` loads
 `stack/sample_collection.json` and every item in `stack/items/` through pycsw's
 STAC transactional endpoints. It uses only the standard library, and running it
 again replaces the records. Pass `--url` if pycsw's STAC root is not
-`http://localhost:8000/stac`.
+`http://localhost:8000/stac`. It only writes to localhost unless you pass
+`--allow-remote`.
 
-The sample items are three Sentinel-2 L2A true-colour COGs over the San
-Francisco Bay Area, read from the public `sentinel-cogs` bucket, so the tiler
-needs internet access. Two cover the same MGRS tile five days apart, one clear
-and one cloudy, so `sortby` visibly changes the result. The third covers the
-adjacent tile. Try:
+The sample records are copied from the `sentinel-2-iceland` collection of
+EOEPCA's develop-v2 resource catalogue
+(`https://resource-catalogue.develop-v2.eoepca.org/stac`), so the local stack
+serves the same records as EOEPCA does. Each item links back to its source
+with `rel=via`. They are four Sentinel-2 L2A scenes over south-west Iceland
+from summer 2023. Their COGs are read from the public `sentinel-cogs` bucket
+(us-west-2), so the tiler needs internet access:
+
+- three of MGRS tile 27WVM (Reykjavik): 11 July (4.8 % cloud, a cloud bank
+  east of the city), 18 July (1.1 %), and 13 August (clear, but only the
+  western half of the tile has data), so `sortby` and `limit` visibly change
+  the result, and
+- one of the adjacent tile 27WWM from the same 18 July pass, for mosaicking
+  across tiles.
+
+Try:
 
 ```
-http://localhost:8081/mosaic/bbox/-122.6,37.6,-122.2,37.95/512x512.png?assets=visual&sortby=datetime
+http://localhost:8081/mosaic/bbox/-22.2,63.93,-20.85,64.3/640x400.png?assets=visual&sortby=datetime
 ```
 
 ## Notebooks

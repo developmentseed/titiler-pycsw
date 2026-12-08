@@ -8,6 +8,11 @@ Re-running is safe: records that already exist are replaced in place.
     python stack/seed.py --url http://localhost:8300/stac
     python stack/seed.py --wait 60                        # wait for pycsw to come up
 
+The sample records are copies of items in the `sentinel-2-iceland` collection
+of EOEPCA's develop-v2 catalogue. That catalogue is a shared service: never
+seed it. The script only writes to a loopback host unless `--allow-remote` is
+given, for your own pycsw elsewhere.
+
 Standard library only, so it runs without installing the project.
 """
 
@@ -19,10 +24,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlsplit
 
 STACK_DIR = Path(__file__).resolve().parent
 COLLECTION_FILE = STACK_DIR / "sample_collection.json"
 ITEMS_DIR = STACK_DIR / "items"
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
 def request(
@@ -88,8 +96,20 @@ def main() -> None:
         metavar="SECONDS",
         help="wait up to this long for pycsw to answer before seeding",
     )
+    parser.add_argument(
+        "--allow-remote",
+        action="store_true",
+        help="allow seeding a catalogue that is not on localhost",
+    )
     args = parser.parse_args()
     url = args.url.rstrip("/")
+
+    host = urlsplit(url).hostname
+    if host not in LOOPBACK_HOSTS and not args.allow_remote:
+        sys.exit(
+            f"refusing to write to {host}: pass --allow-remote if this is your own "
+            "pycsw (never a shared catalogue such as EOEPCA's)"
+        )
 
     if args.wait:
         wait_for(url, args.wait)
